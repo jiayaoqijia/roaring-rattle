@@ -1,0 +1,17 @@
+-- Copyright 2026 The roaring-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, cond, true, ℕ, ◌≡◌
+from Rattle.roaring.specs use Set
+from Rattle.std.specs.Collections.Hashed use Lends, lookup
+from RattleOwnership.References use MutValue
+
+-- Changing the page borrowed at one key preserves all other lookups.
+
+pub lent : {eq : ℕ → ℕ → Bool} {hash : ℕ → ℕ → Type 0} {test : ℕ → Bool}
+    (old new : List (ℕ × Set)) (p : Option (MutValue Set)) → Lends eq hash test old new p →
+    (i : ℕ) → (test i ≡ true → test ≡ eq i) →
+    lookup new (eq i) ≡ cond (test i) (elim p [ None ↦ None | Some f ↦ Some f.new ]) (lookup old (eq i))
+lent old new None h i same = grind
+lent old new (Some p) h i same = h.1.lookups i

@@ -1,0 +1,54 @@
+-- Copyright 2026 The roaring-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.roaring.crate.given {𝓁} as asks
+from Rattle.roaring.specs use sparse, assign, fill, empty, size
+from RattleGenerated.Prelude use ℕ, ◌<◌, false, true, ◌≤◌, ◌⊎◌, ◌+◌, ◌-◌, ◌≡◌, ◌||◌
+
+abbrev pub in_array : asks.in_array-given
+in_array = record {
+    loop-v = λ a. (a.found || sparse a.v-iterator a.x) ≡ sparse a.xs.now a.x;
+}
+
+abbrev pub erase : asks.erase-given
+erase = record {
+    loop-v = λ a. (i : ℕ) → (sparse a.out i || assign (sparse a.v-iterator) a.x false i)
+          ≡ assign (sparse a.xs.now) a.x false i;
+}
+
+abbrev pub expand : asks.expand-given
+expand = record {
+    loop-x = λ a. (i : ℕ) → (a.bits i || sparse a.x-iterator i) ≡ sparse a.xs.now i;
+}
+
+abbrev pub expand_run : asks.expand_run-given
+expand_run = record {
+    loop-i = λ a. (a.lo ≤ a.i) × ((a.i ≤ a.hi + 1) ⊎ (a.i ≡ a.lo)) × (a.bits ≡ fill empty a.lo a.i true);
+    loop-i-measure = λ a. a.hi + 1 - a.i;
+}
+
+abbrev pub impl-RoaringBitmap-insert_range : asks.impl-RoaringBitmap-insert_range-given
+impl-RoaringBitmap-insert_range = record {
+    loop-i = λ a. (a.range.start ≤ a.i) × ((a.i ≤ a.range.end) ⊎ (a.i ≡ a.range.start))
+        × (a.self.old ≡ fill a.args.self.old a.range.start a.i true)
+        × (a.old ≤ size a.self.old);
+    loop-i-measure = λ a. a.range.end - a.i;
+}
+
+abbrev pub impl-RoaringBitmap-remove_range : asks.impl-RoaringBitmap-remove_range-given
+impl-RoaringBitmap-remove_range = record {
+    loop-i = λ a. (a.range.start ≤ a.i) × ((a.i ≤ a.range.end) ⊎ (a.i ≡ a.range.start))
+        × (a.self.old ≡ fill a.args.self.old a.range.start a.i false)
+        × (size a.self.old ≤ a.old);
+    loop-i-measure = λ a. a.range.end - a.i;
+}
+
+abbrev pub impl-RoaringBitmap-contains_range : asks.impl-RoaringBitmap-contains_range-given
+impl-RoaringBitmap-contains_range = record {
+    loop-i = λ a. (a.range.start ≤ a.i)
+        × ((j : ℕ) → a.range.start ≤ j → j < a.i → a.self.now j ≡ true);
+    loop-i-measure = λ a. a.range.end - a.i;
+}

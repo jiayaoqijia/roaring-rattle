@@ -1,0 +1,403 @@
+// Copyright 2026 The roaring-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Roaring sets of 32-bit integers.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use std::marker::Model;
+use std::ops::Range;
+use std::collections::HashMap;
+
+ghost { from native.Bits use test_bit };
+
+#[derive(Drop)]
+struct Dense {
+    words: Vec<u64>,
+    ghost sized: { length words ≡ 1024 },
+}
+
+impl Model for Dense {
+    ghost Value = { specs.Set };
+    ghost Dense = { λ words. specs.bit words };
+}
+
+#[inline]
+fn read_word(w: u64, j: usize) -> bool
+    requires { j < 64 }
+    ensures { result ≡ test_bit w j }
+{
+    w & (1u64 << j) != 0
+}
+
+#[inline]
+fn write_word(w: u64, j: usize, b: bool) -> u64
+    requires { j < 64 }
+    ensures { (k : ℕ) → k < 64 → test_bit result k ≡ cond (eqb k j) b (test_bit w k) }
+{
+    if read_word(w, j) == b { return w; }
+    w ^ (1u64 << j)
+}
+
+impl Dense {
+    fn new() -> Dense
+        ensures { result ≡ specs.empty }
+    {
+        Dense { words: vec![0; 1024] }
+    }
+
+    fn contains(&self, x: u16) -> bool
+        ensures { result ≡ self.now x }
+    {
+        read_word(self.words[x as usize / 64], x as usize % 64)
+    }
+
+    fn write(&mut self, x: u16, b: bool)
+        ensures { self.new ≡ specs.assign self.old x b }
+    {
+        let i = x as usize / 64;
+        self.words[i] = write_word(self.words[i], x as usize % 64, b);
+    }
+}
+
+#[derive(Drop)]
+enum Repr {
+    Array(Vec<u16>),
+    Bitmap(Dense),
+    Run(u16, u16),
+}
+
+#[derive(Drop)]
+struct Page {
+    data: Repr,
+}
+
+impl Model for Page {
+    ghost Value = { specs.Set };
+    ghost Page = { λ it. specs.local it };
+}
+
+#[derive(Drop)]
+struct Directory {
+    pages: HashMap<u16, Page>,
+}
+
+impl Model for Directory {
+    ghost Value = { ℕ → Option specs.Set };
+    ghost Directory = { λ pages. specs.directory pages };
+}
+
+impl Directory {
+    fn new() -> Directory
+        ensures { result ≡ (λ _. None) }
+    {
+        Directory { pages: HashMap::new() }
+    }
+
+    fn get(&self, key: u16) -> Option<&Page>
+        ensures { elim result [ None ↦ None | Some p ↦ Some p.now ] ≡ self.now key }
+    {
+        self.pages.get(&key)
+    }
+
+    fn insert(&mut self, key: u16, page: Page)
+        ensures { self.new ≡ (λ i. cond (eqb key i) (Some page) (self.old i)) }
+    {
+        self.pages.insert(key, page);
+    }
+
+    fn get_mut(&mut self, key: u16) -> Option<&mut Page>
+        ensures was { elim result [ None ↦ None | Some p ↦ Some p.old ] ≡ self.old key }
+        ensures now {
+            self.new ≡ (λ i. cond (eqb key i)
+                (elim result [ None ↦ None | Some p ↦ Some p.new ]) (self.old i))
+        }
+    {
+        self.pages.get_mut(&key)
+    }
+}
+
+// A reduction lets the compiler compare several values at a time.
+fn in_array(xs: &[u16], x: u16) -> bool
+    ensures { result ≡ specs.sparse xs.now x }
+{
+    let mut found = false;
+    for &v in xs {
+        found |= v == x;
+    }
+    found
+}
+
+fn add(xs: &mut Vec<u16>, x: u16)
+    ensures { specs.sparse xs.new ≡ specs.assign (specs.sparse xs.old) x true }
+{
+    let at = match xs.binary_search(&x) {
+        Ok(i) => i,
+        Err(i) => i,
+    };
+    xs.insert(at, x);
+}
+
+fn erase(xs: &[u16], x: u16) -> Vec<u16>
+    ensures { specs.sparse result ≡ specs.assign (specs.sparse xs.now) x false }
+{
+    let mut out = Vec::new();
+    for &v in xs {
+        if v != x {
+            out.push(v);
+        }
+    }
+    out
+}
+
+fn expand(xs: &[u16]) -> Dense
+    ensures { result ≡ specs.sparse xs.now }
+{
+    let mut bits = Dense::new();
+    for &x in xs {
+        bits.write(x, true);
+    }
+    bits
+}
+
+fn expand_run(lo: u16, hi: u16) -> Dense
+    ensures { result ≡ specs.interval lo hi }
+{
+    let mut bits = Dense::new();
+    let mut i = lo as usize;
+    while i <= hi as usize {
+        bits.write(i as u16, true);
+        i += 1;
+    }
+    bits
+}
+
+fn array_update(mut xs: Vec<u16>, x: u16, b: bool) -> Repr
+    ensures { specs.local result ≡ specs.assign (specs.sparse xs) x b }
+{
+    if !b {
+        return Repr::Array(erase(&xs, x));
+    }
+    if xs.len() < 4096 {
+        add(&mut xs, x);
+        return Repr::Array(xs);
+    }
+    let mut bits = expand(&xs);
+    bits.write(x, true);
+    Repr::Bitmap(bits)
+}
+
+// Endpoints are inclusive. An interior hole needs a different representation.
+fn run_update(lo: u16, hi: u16, x: u16, b: bool) -> Repr
+    ensures { specs.local result ≡ specs.assign (specs.interval lo hi) x b }
+{
+    if lo > hi {
+        if b { return Repr::Run(x, x); }
+        return Repr::Array(Vec::new());
+    }
+    if b {
+        if x >= lo && x <= hi { return Repr::Run(lo, hi); }
+        if x as usize + 1 == lo as usize { return Repr::Run(x, hi); }
+        if hi as usize + 1 == x as usize { return Repr::Run(lo, x); }
+        if lo == hi {
+            if x < lo { return Repr::Array(vec![x, lo]); }
+            return Repr::Array(vec![lo, x]);
+        }
+    } else {
+        if x < lo || x > hi { return Repr::Run(lo, hi); }
+        if lo == hi { return Repr::Array(Vec::new()); }
+        if x == lo { return Repr::Run(lo + 1, hi); }
+        if x == hi { return Repr::Run(lo, hi - 1); }
+    }
+    let mut bits = expand_run(lo, hi);
+    bits.write(x, b);
+    Repr::Bitmap(bits)
+}
+
+impl Page {
+    fn singleton(x: u16) -> Page
+        ensures { result ≡ specs.assign specs.empty x true }
+    {
+        Page { data: Repr::Run(x, x) }
+    }
+
+    fn contains(&self, x: u16) -> bool
+        ensures { result ≡ self.now x }
+    {
+        match &self.data {
+            Repr::Run(lo, hi) => *lo <= x && x <= *hi,
+            Repr::Array(xs) => in_array(xs, x),
+            Repr::Bitmap(bits) => bits.contains(x),
+        }
+    }
+
+    fn write(self, x: u16, b: bool) -> Page
+        ensures { result ≡ specs.assign self x b }
+    {
+        let data = match self.data {
+            Repr::Run(lo, hi) => run_update(lo, hi, x, b),
+            Repr::Array(xs) => array_update(xs, x, b),
+            Repr::Bitmap(mut bits) => {
+                bits.write(x, b);
+                Repr::Bitmap(bits)
+            }
+        };
+        Page { data }
+    }
+}
+
+impl Directory {
+    fn contains(&self, x: u32) -> bool
+        ensures { result ≡ specs.contents self.now x }
+    {
+        match self.get((x / 65536) as u16) {
+            None => false,
+            Some(page) => page.contains((x % 65536) as u16),
+        }
+    }
+
+    fn write(&mut self, x: u32, b: bool) -> bool
+        ensures members { specs.contents self.new ≡ specs.assign (specs.contents self.old) x b }
+        ensures was { result ≡ specs.contents self.old x }
+    {
+        let key = (x / 65536) as u16;
+        let low = (x % 65536) as u16;
+        match self.get_mut(key) {
+            Some(page) => {
+                let old = page.contains(low);
+                if old != b {
+                    // Move the old representation out while keeping its directory slot.
+                    let prev = std::mem::replace(page, Page::singleton(low));
+                    *page = prev.write(low, b);
+                }
+                old
+            }
+            None => {
+                if b { self.insert(key, Page::singleton(low)); }
+                false
+            }
+        }
+    }
+}
+
+/// A set of unsigned 32-bit integers, partitioned by their upper 16 bits.
+#[derive(Drop)]
+pub struct RoaringBitmap {
+    blocks: Directory,
+    len: u64,
+    ghost correct: { len ≡ specs.size (specs.contents blocks) },
+}
+
+impl Model for RoaringBitmap {
+    ghost Value = { specs.Set };
+    ghost RoaringBitmap = { λ blocks len. specs.contents blocks };
+}
+
+impl RoaringBitmap {
+    pub fn new() -> RoaringBitmap
+        ensures { result ≡ specs.empty }
+    {
+        RoaringBitmap { blocks: Directory::new(), len: 0 }
+    }
+
+    pub fn len(&self) -> u64
+        ensures { result ≡ specs.size self.now }
+    {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ eqb (specs.size self.now) 0 }
+    {
+        self.len == 0
+    }
+
+    pub fn is_full(&self) -> bool
+        ensures { result ≡ eqb (specs.size self.now) 4294967296 }
+    {
+        self.len == 4294967296
+    }
+
+    pub fn clear(&mut self)
+        ensures { self.new ≡ specs.empty }
+    {
+        *self = RoaringBitmap::new();
+    }
+
+    pub fn contains(&self, x: u32) -> bool
+        ensures { result ≡ self.now x }
+    {
+        self.blocks.contains(x)
+    }
+
+    fn set(&mut self, x: u32, b: bool) -> bool
+        ensures members { self.new ≡ specs.assign self.old x b }
+        ensures changed { result ≡ not (specs.same (self.old x) b) }
+    {
+        if self.blocks.write(x, b) == b { return false; }
+        if b {
+            self.len += 1;
+        } else {
+            self.len -= 1;
+        }
+        true
+    }
+
+    pub fn insert(&mut self, x: u32) -> bool
+        ensures members { self.new ≡ specs.assign self.old x true }
+        ensures added { result ≡ not (self.old x) }
+        ensures length { specs.size self.new ≡ specs.size self.old + specs.unit result }
+    {
+        self.set(x, true)
+    }
+
+    pub fn remove(&mut self, x: u32) -> bool
+        ensures members { self.new ≡ specs.assign self.old x false }
+        ensures removed { result ≡ self.old x }
+        ensures length { specs.size self.old ≡ specs.size self.new + specs.unit result }
+    {
+        self.set(x, false)
+    }
+
+    /// Set every bit in a half-open range. Return the number of newly added keys.
+    pub fn insert_range(&mut self, range: Range<u32>) -> u64
+        ensures members { self.new ≡ specs.fill self.old range.start range.end true }
+        ensures added { specs.size self.new ≡ specs.size self.old + result }
+    {
+        let old = self.len();
+        let mut i = range.start;
+        while i < range.end {
+            self.insert(i);
+            i += 1;
+        }
+        self.len() - old
+    }
+
+    /// Clear every bit in a half-open range. Return the number of keys removed.
+    pub fn remove_range(&mut self, range: Range<u32>) -> u64
+        ensures members { self.new ≡ specs.fill self.old range.start range.end false }
+        ensures removed { specs.size self.old ≡ specs.size self.new + result }
+    {
+        let old = self.len();
+        let mut i = range.start;
+        while i < range.end {
+            self.remove(i);
+            i += 1;
+        }
+        old - self.len()
+    }
+
+    /// Return true for an empty range, including one with reversed endpoints.
+    pub fn contains_range(&self, range: Range<u32>) -> bool
+        ensures all { result ≡ true → (i : ℕ) → range.start ≤ i → i < range.end → self.now i ≡ true }
+        ensures complete { ((i : ℕ) → range.start ≤ i → i < range.end → self.now i ≡ true) → result ≡ true }
+    {
+        let mut i = range.start;
+        while i < range.end {
+            if !self.contains(i) { return false; }
+            i += 1;
+        }
+        true
+    }
+}

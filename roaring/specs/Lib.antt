@@ -1,0 +1,66 @@
+-- Copyright 2026 The roaring-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, not, ℕ,
+    ◌%◌, ◌&&◌, ◌+◌, ◌/◌, ◌||◌, ◌∷◌
+from native.List use get_or
+from native.Bits use test_bit
+from Rattle.std.specs.Collections.Hashed use lookup
+from Rattle.roaring.types use Repr, Array, Bitmap, Run
+
+-- Mathematical sets. The public universe is the unsigned 32-bit integers.
+abbrev pub Set : Type 0
+Set = ℕ → Bool
+
+abbrev pub empty : Set
+empty _ = false
+
+abbrev pub assign : Set → ℕ → Bool → Set
+assign f x b i = cond (eqb i x) b (f i)
+
+abbrev pub fill : Set → ℕ → ℕ → Bool → Set
+fill f lo hi b i = cond (leb lo i && ltb i hi) b (f i)
+
+abbrev pub unit : Bool → ℕ
+unit b = cond b 1 0
+
+-- The number of members strictly below n. Keep the recursion opaque in executable contracts.
+unfoldable pub count : ℕ → Set → ℕ
+count zero _ = 0
+count (suc n) f = count n f + unit (f n)
+
+abbrev pub size : Set → ℕ
+size = count 4294967296
+
+-- Sparse array, dense bitmap and a single inclusive run.
+abbrev pub sparse : List ℕ → Set
+sparse [] _ = false
+sparse (x ∷ xs) i = eqb i x || sparse xs i
+
+abbrev pub bit : List ℕ → Set
+bit words i = test_bit (get_or words (i / 64) 0) (i % 64)
+
+abbrev pub interval : ℕ → ℕ → Set
+interval lo hi i = leb lo i && leb i hi
+
+abbrev pub local : Repr Set → Set
+local (Array xs) = sparse xs
+local (Bitmap bits) = bits
+local (Run lo hi) = interval lo hi
+
+abbrev pub value : Option Set → Set
+value None = empty
+value (Some f) = f
+
+abbrev pub directory : List (ℕ × Set) → ℕ → Option Set
+directory pages key = lookup pages (eqb key)
+
+abbrev pub contents : (ℕ → Option Set) → Set
+contents pages x = value (pages (x / 65536)) (x % 65536)
+
+abbrev pub same : Bool → Bool → Bool
+same a b = cond a b (not b)

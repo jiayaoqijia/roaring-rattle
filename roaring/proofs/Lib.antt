@@ -1,0 +1,57 @@
+-- Copyright 2026 The roaring-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use with_elements, with_powers
+from Rattle.std.specs.Lemmas.Lookups use with_maps
+from native.Bits use digit_laws
+from native.List use elements
+from std.List use append-nil, append_assoc
+pub mod Maps
+from Rattle.roaring.crate.proofs.Maps use lent
+pub mod Arrays
+pub mod Words
+from Rattle.roaring.crate.proofs.Arrays use inserted, joined
+from Rattle.roaring.crate.proofs.Words use write
+from std.Path use fun_ext, sym
+from RattleGenerated.Prelude use inl, inr, ◌%◌, [], ◌∷◌
+use Rattle.roaring.crate.needs as needs
+from Rattle.roaring.specs.Lemmas use empty-count, overwritten, bound, changed, next
+pub ruleset default_tactic = (with_elements, with_powers, digit_laws, elements, with_maps, append-nil, append_assoc, empty-count, overwritten, bound, changed, next)
+
+pub impl-Directory-insert-returns {𝓁} : needs.impl-Directory-insert-returns-goal {𝓁}
+impl-Directory-insert-returns k =
+    let facts = k.insert.ensures.value (grind with_maps) in
+    rw k.end-self (rw k.fields_of-self.is (fun_ext λ i. grind_qf (facts.1.lookups i)))
+
+pub impl-Dense-write-returns {𝓁} : needs.impl-Dense-write-returns-goal {𝓁}
+impl-Dense-write-returns known =
+    let h = write known.fields_of-self.words known.args.x known.write_word-deref_mut.result known.args.b
+              (grind with_elements) omega (λ i small. grind (with_elements, known.write_word-deref_mut.ensures.value i small)) in
+    grind_qf
+
+pub add-returns {𝓁} : needs.add-returns-goal {𝓁}
+add-returns k = rw k.insert.ensures.value (inserted k.args.xs.old k.match-binary_search.at k.args.x)
+
+pub erase-loop-v-preserved {𝓁} : needs.erase-loop-v-preserved-goal {𝓁}
+erase-loop-v-preserved k i =
+    let inv = k.loop-v.invariant i in
+    let e = joined k.loop-v.out [ k.in-Some.field-0.now ] i in
+    grind_qf
+
+pub impl-RoaringBitmap-new-invariant_of-result {𝓁} : needs.impl-RoaringBitmap-new-invariant_of-result-goal {𝓁}
+impl-RoaringBitmap-new-invariant_of-result k =
+    rw k.new.ensures.value (record { correct = sym (empty-count 4294967296); })
+
+pub impl-RoaringBitmap-set-overflow_sub-len {𝓁} : needs.impl-RoaringBitmap-set-overflow_sub-len-goal {𝓁}
+impl-RoaringBitmap-set-overflow_sub-len k =
+    let h = changed k.args.self.old k.args.x k.args.b omega in
+    grind_qf
+
+pub impl-Directory-get_mut-returns-clause-now {𝓁} : needs.impl-Directory-get_mut-returns-clause-now-goal {𝓁}
+impl-Directory-get_mut-returns-clause-now k =
+    let facts = k.get_mut.ensures.value (grind with_maps) in
+    let h = lent k.fields_of-self.pages k.borrow-get_mut.new k.get_mut.result facts in
+    rw k.end-self (rw k.fields_of-self.is (fun_ext λ i. grind_qf (h i (λ e. fun_ext λ j. grind_qf))))

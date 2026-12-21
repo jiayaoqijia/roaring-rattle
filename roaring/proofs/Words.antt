@@ -1,0 +1,22 @@
+-- Copyright 2026 The roaring-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use
+    Bool, List, cond, eqb, inl, inr, length, ℕ, ◌%◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.roaring.specs use assign, bit
+from native.List use elements, get_or, set
+from native.Bits use test_bit
+from std.Path use fun_ext
+
+-- Lift the update equation for one word to the full page.
+
+pub write : (xs : List ℕ) (x w : ℕ) (b : Bool) → length xs ≡ 1024 → x < 65536 →
+    ((k : ℕ) → k < 64 →
+     test_bit w k ≡ cond (eqb k (x % 64)) b (test_bit (get_or xs (x / 64) 0) k)) →
+    bit (set xs (x / 64) w) ≡ assign (bit xs) x b
+write xs x w b size small change = fun_ext λ i.
+    let cases : (i / 64 ≡ x / 64) ⊎ (i / 64 ≢ x / 64) = omega in
+    elim cases [
+      inl equal ↦ grind (elements, change (i % 64) omega)
+    | inr diff ↦ grind elements
+    ]

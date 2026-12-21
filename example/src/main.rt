@@ -1,0 +1,31 @@
+// Copyright 2026 The roaring-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Restoring membership restores the entire set.
+#![targets("x86_64-linux")]
+
+use roaring::RoaringBitmap;
+
+#[total]
+pub fn try_id(ids: &mut RoaringBitmap, id: u32) -> bool
+    ensures unchanged { ids.new ≡ ids.old }
+    ensures fresh { result ≡ not (ids.old id) }
+{
+    if ids.insert(id) {
+        ids.remove(id);
+        return true;
+    }
+    false
+}
+
+#[unconfined]
+fn main() {
+    let mut ids = RoaringBitmap::new();
+    assert!(ids.insert_range(65534..65539) == 5);
+    assert!(!try_id(&mut ids, 65536));
+    assert!(try_id(&mut ids, u32::MAX));
+    assert!(ids.remove(65536));
+    assert!(!ids.contains_range(65534..65539));
+    assert!(ids.len() == 4);
+    println!("{} IDs across two pages", ids.len());
+}

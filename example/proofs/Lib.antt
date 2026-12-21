@@ -1,0 +1,20 @@
+-- Copyright 2026 The roaring-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from std.Path use fun_ext
+use Rattle.example.crate.needs as needs
+
+pub try_id-returns-then-insert-clause-unchanged {𝓁} : needs.try_id-returns-then-insert-clause-unchanged-goal {𝓁}
+try_id-returns-then-insert-clause-unchanged k = fun_ext λ i. grind_qf
+
+pub try_id-returns-clause-unchanged {𝓁} : needs.try_id-returns-clause-unchanged-goal {𝓁}
+try_id-returns-clause-unchanged k = fun_ext λ i. grind_qf
+
+pub try_id-returns-then-insert-clause-fresh {𝓁} : needs.try_id-returns-then-insert-clause-fresh-goal {𝓁}
+try_id-returns-then-insert-clause-fresh k = grind_qf
+
+pub try_id-returns-clause-fresh {𝓁} : needs.try_id-returns-clause-fresh-goal {𝓁}
+try_id-returns-clause-fresh k = grind_qf

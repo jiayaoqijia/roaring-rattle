@@ -1,0 +1,12 @@
+{
+  "name": "roaring-rattle",
+  "version": "0.1.0",
+  "description": "Use compressed integer sets with proved membership and cardinality in Rattle.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/roaring-rattle",
+  "repository": "https://github.com/jiayaoqijia/roaring-rattle"
+}

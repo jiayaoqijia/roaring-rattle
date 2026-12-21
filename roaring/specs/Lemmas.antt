@@ -1,0 +1,35 @@
+-- Copyright 2026 The roaring-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, cond, ltb, refl, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.roaring.specs use Set, empty, assign, unit, count, size, fill
+from std.Path use fun_ext
+
+pub empty-count : (n : ℕ) → count n empty ≡ 0
+unfolding count
+empty-count zero = refl
+empty-count (suc n) = omega (empty-count n)
+
+pub bound : (n : ℕ) (f : Set) → count n f ≤ n
+unfolding count
+bound zero _ = omega
+bound (suc n) f = grind_qf (bound n f)
+
+pub change : (n : ℕ) (f : Set) (x : ℕ) (b : Bool) →
+    count n (assign f x b) + cond (ltb x n) (unit (f x)) 0 ≡ count n f + cond (ltb x n) (unit b) 0
+unfolding count
+change zero f x b = grind_qf
+change (suc n) f x b = grind_qf (change n f x b)
+
+pub changed : (f : Set) (x : ℕ) (b : Bool) → x < 4294967296 →
+    size (assign f x b) + unit (f x) ≡ size f + unit b
+changed f x b inside = grind_qf (change 4294967296 f x b)
+
+pub overwritten : (f : Set) (x : ℕ) → assign f x (f x) ≡ f
+overwritten f x = fun_ext λ i. grind_qf
+
+pub next : (f : Set) (lo hi : ℕ) (b : Bool) → lo ≤ hi →
+    assign (fill f lo hi b) hi b ≡ fill f lo (hi + 1) b
+next f lo hi b part = fun_ext λ i. grind_qf

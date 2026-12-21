@@ -1,0 +1,19 @@
+-- Copyright 2026 The roaring-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use
+    List, [], drop, refl, take, true, ℕ, ◌++◌, ◌||◌, ◌∷◌, ◌≡◌
+from Rattle.roaring.specs use assign, sparse
+from native.List use take-append-drop
+from std.Path use fun_ext
+
+pub joined : (xs ys : List ℕ) (i : ℕ) → sparse (xs ++ ys) i ≡ (sparse xs i || sparse ys i)
+joined [] ys _ = refl
+joined (x ∷ xs) ys i = grind_qf (joined xs ys i)
+
+pub inserted : (xs : List ℕ) (at x : ℕ) →
+    sparse (take at xs ++ x ∷ drop at xs) ≡ assign (sparse xs) x true
+inserted xs at x = fun_ext λ i.
+    let before = joined (take at xs) (drop at xs) i in
+    let after = joined (take at xs) (x ∷ drop at xs) i in
+    grind_qf (take-append-drop at xs)
