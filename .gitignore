@@ -5,6 +5,7 @@
 /user.bazelrc
 /tests/vectors/
 /tests/oracle/target/
+/tests/set_oracle/target/
 /bench/rust/target/
 /tests/**/Cargo.lock
 /bench/rust/Cargo.lock

@@ -4,12 +4,12 @@
     "name": "jiayaoqijia",
     "url": "https://github.com/jiayaoqijia"
   },
-  "description": "Use compressed integer sets with proved membership and cardinality in Rattle.",
+  "description": "Combine compressed u32 sets, update ranges and iterate in order with checked contracts.",
   "plugins": [
     {
       "name": "roaring-rattle",
       "source": "./",
-      "description": "Use compressed integer sets with proved membership and cardinality in Rattle."
+      "description": "Combine compressed u32 sets, update ranges and iterate in order with checked contracts."
     }
   ]
 }
