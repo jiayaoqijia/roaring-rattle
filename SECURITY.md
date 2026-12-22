@@ -17,5 +17,9 @@ These count as security bugs:
 These are known, so they need no report: the proofs say nothing about time, memory use or timing attacks, and a
 program can end because it has no stack or heap left.
 
+Bound the number of pages and the work requested per input. A binary operation scans 65,536 slots.
+Two disjoint runs per page can require about 512 MiB of packed output across the full domain.
+Repeated cursor steps can rescan a sparse page. Resource use has no formal bound here.
+
 Bugs in the compiler, the proof checker or the standard library belong to
 [Rattle](https://github.com/anthropics/rattle).

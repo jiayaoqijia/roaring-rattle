@@ -1,6 +1,8 @@
 -- Copyright 2026 The roaring-rattle Authors
 -- SPDX-License-Identifier: GPL-3.0-only
 
+from RattleGenerated.Prelude use true, false, Option, inl, inr, ◌⊎◌, ◌≢◌, min, ◌*◌, ◌-◌, ◌/◌, ◌%◌
+from Rattle.roaring.specs use slice, patch, contents, value
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, cond, ltb, refl, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
@@ -33,3 +35,62 @@ overwritten f x = fun_ext λ i. grind_qf
 pub next : (f : Set) (lo hi : ℕ) (b : Bool) → lo ≤ hi →
     assign (fill f lo hi b) hi b ≡ fill f lo (hi + 1) b
 next f lo hi b part = fun_ext λ i. grind_qf
+
+
+abbrev pub overlap : ℕ → ℕ → ℕ
+overlap k n = min (n - k * 65536) 65536
+
+pub replace-prefix : (n : ℕ) (f : Set) (k : ℕ) (p : Set) →
+    count n (patch f k p) + count (overlap k n) (slice f k) ≡ count n f + count (overlap k n) p
+unfolding count
+replace-prefix zero f k p =
+    let e : overlap k 0 ≡ 0 = grind_qf in rw e refl
+replace-prefix (suc n) f k p =
+    let ih = replace-prefix n f k p in
+    let split : (n / 65536 ≡ k) ⊎ (n / 65536 ≢ k) = grind_qf in
+    elim split [
+      inl inside ↦
+        let step : overlap k (suc n) ≡ suc (overlap k n) = grind_qf in
+        rw step (grind_qf)
+    | inr outside ↦
+        let same : overlap k (suc n) ≡ overlap k n = grind_qf in
+        rw same (grind_qf)
+    ]
+
+pub replace-count : (f : Set) (k : ℕ) (p : Set) → k < 65536 →
+    size (patch f k p) + count 65536 (slice f k) ≡ size f + count 65536 p
+replace-count f k p small =
+    let e : overlap k 4294967296 ≡ 65536 = grind_qf in
+    rw e at (replace-prefix 4294967296 f k p)
+
+pub subcount : (f : Set) (k : ℕ) → k < 65536 → count 65536 (slice f k) ≤ size f
+subcount f k small = omega (replace-count f k empty small, empty-count 65536)
+
+pub count-congr : (n : ℕ) (f g : Set) → ((i : ℕ) → i < n → f i ≡ g i) → count n f ≡ count n g
+unfolding count
+count-congr zero f g agree = refl
+count-congr (suc n) f g agree =
+    grind_qf (count-congr n f g (λ i lt. agree i omega), agree n omega)
+
+pub page-count : (d : ℕ → Option Set) (k : ℕ) →
+    count 65536 (value (d k)) ≡ count 65536 (slice (contents d) k)
+page-count d k = count-congr 65536 (value (d k)) (slice (contents d) k) λ i lt. grind_qf
+
+pub joined-fill : (f : Set) (lo mid hi : ℕ) (b : Bool) → lo ≤ mid → mid ≤ hi →
+    fill (fill f lo mid b) mid hi b ≡ fill f lo hi b
+joined-fill f lo mid hi b left right = fun_ext λ i. grind_qf
+
+pub fill-order : (n : ℕ) (f : Set) (lo hi : ℕ) (b : Bool) →
+    (b ≡ true → count n f ≤ count n (fill f lo hi b)) ×
+    (b ≡ false → count n (fill f lo hi b) ≤ count n f)
+unfolding count
+fill-order zero f lo hi b = (λ _. omega, λ _. omega)
+fill-order (suc n) f lo hi b =
+    let ih = fill-order n f lo hi b in
+    (λ t. grind_qf (ih.0 t), λ v. grind_qf (ih.1 v))
+
+pub grow-fill : (f : Set) (lo hi : ℕ) → size f ≤ size (fill f lo hi true)
+grow-fill f lo hi = (fill-order 4294967296 f lo hi true).0 refl
+
+pub shrink-fill : (f : Set) (lo hi : ℕ) → size (fill f lo hi false) ≤ size f
+shrink-fill f lo hi = (fill-order 4294967296 f lo hi false).1 refl

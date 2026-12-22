@@ -27,5 +27,12 @@ fn main() {
     assert!(ids.remove(65536));
     assert!(!ids.contains_range(65534..65539));
     assert!(ids.len() == 4);
+    let mut selection = RoaringBitmap::new();
+    selection.insert_range(65535..65538);
+    let common = ids.intersection(&selection);
+    let mut it = common.iter();
+    assert!(it.next() == Some(65535));
+    assert!(it.next() == Some(65537));
+    assert!(it.next().is_none());
     println!("{} IDs across two pages", ids.len());
 }

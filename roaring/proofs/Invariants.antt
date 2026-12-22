@@ -5,7 +5,10 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.roaring.crate.given {𝓁} as asks
-from Rattle.roaring.specs use sparse, assign, fill, empty, size
+use Rattle.roaring.specs.Iter as iter
+from Rattle.roaring.specs use contents, sparse, assign, fill, empty, size
+from Rattle.roaring.specs use bit, combine, count
+from RattleGenerated.Prelude use length, ◌/◌, ◌*◌
 from RattleGenerated.Prelude use ℕ, ◌<◌, false, true, ◌≤◌, ◌⊎◌, ◌+◌, ◌-◌, ◌≡◌, ◌||◌
 
 abbrev pub in_array : asks.in_array-given
@@ -51,4 +54,54 @@ impl-RoaringBitmap-contains_range = record {
     loop-i = λ a. (a.range.start ≤ a.i)
         × ((j : ℕ) → a.range.start ≤ j → j < a.i → a.self.now j ≡ true);
     loop-i-measure = λ a. a.range.end - a.i;
+}
+
+abbrev pub dense_count : asks.dense_count-given
+dense_count = record {
+    loop-i = λ a. (a.i ≤ 1024) × (a.total ≡ count (64 * a.i) a.bits.now);
+    loop-i-measure = λ a. 1024 - a.i;
+}
+
+abbrev pub dense_full : asks.dense_full-given
+dense_full = record {
+    loop-i = λ a. (a.lo ≤ a.i)
+        × ((j : ℕ) → a.lo ≤ j → j < a.i → a.bits.now j ≡ true);
+    loop-i-measure = λ a. a.hi - a.i;
+}
+
+abbrev pub combine_packed : asks.combine_packed-given
+combine_packed = record {
+    loop-j = λ s. (s.j ≤ 1024) × (length s.out ≡ 0 ⊎ length s.out ≡ s.j)
+        × ((i : ℕ) → i / 64 < s.j → bit s.out i ≡ combine s.op (s.a.now i) (s.b.now i));
+    loop-j-measure = λ s. 1024 - s.j;
+}
+
+abbrev pub seek_array : asks.seek_array-given
+seek_array = record {
+    loop-x = λ a. (a.start ≤ a.best) × (a.best ≤ 65536)
+        × (a.best < 65536 → iter.page (sparse a.xs.now) a.rev a.best ≡ true)
+        × ((j : ℕ) → a.start ≤ j → j < a.best →
+            iter.page (sparse a.xs.now) a.rev j ≡ iter.page (sparse a.x-iterator) a.rev j);
+}
+
+abbrev pub impl-Dense-2-seek_dense : asks.impl-Dense-2-seek_dense-given
+impl-Dense-2-seek_dense = record {
+    loop-i = λ a. (a.start ≤ a.i) × (a.i ≤ 65536)
+        × iter.Gap (iter.page a.self.now a.rev) a.start a.i;
+    loop-i-measure = λ a. 65536 - a.i;
+}
+
+abbrev pub impl-Directory-3-seek_rank : asks.impl-Directory-3-seek_rank-given
+impl-Directory-3-seek_rank = record {
+    loop-i = λ a. (a.start ≤ a.i) × (a.i ≤ 4294967296)
+        × iter.Gap (iter.whole (contents a.self.now) a.rev) a.start a.i;
+    loop-i-measure = λ a. 4294967296 - a.i;
+}
+
+abbrev pub set_combine : asks.set_combine-given
+set_combine = record {
+    loop-j = λ s. (s.j ≤ 65536)
+        × ((i : ℕ) → i < 4294967296 → i / 65536 < s.j → s.out i ≡ combine s.op (s.a.now i) (s.b.now i))
+        × ((i : ℕ) → i < 4294967296 → s.j ≤ i / 65536 → s.out i ≡ false);
+    loop-j-measure = λ s. 65536 - s.j;
 }

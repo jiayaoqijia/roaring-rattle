@@ -368,8 +368,9 @@ impl RoaringBitmap {
         let old = self.len();
         let mut i = range.start;
         while i < range.end {
-            self.insert(i);
-            i += 1;
+            let stop = chunk_end(i, range.end);
+            fill_part(self, i, stop, true);
+            i = stop;
         }
         self.len() - old
     }
@@ -382,8 +383,9 @@ impl RoaringBitmap {
         let old = self.len();
         let mut i = range.start;
         while i < range.end {
-            self.remove(i);
-            i += 1;
+            let stop = chunk_end(i, range.end);
+            fill_part(self, i, stop, false);
+            i = stop;
         }
         old - self.len()
     }
@@ -393,11 +395,622 @@ impl RoaringBitmap {
         ensures all { result ≡ true → (i : ℕ) → range.start ≤ i → i < range.end → self.now i ≡ true }
         ensures complete { ((i : ℕ) → range.start ≤ i → i < range.end → self.now i ≡ true) → result ≡ true }
     {
-        let mut i = range.start;
-        while i < range.end {
-            if !self.contains(i) { return false; }
-            i += 1;
+        let mut i = range.start as usize;
+        while i < range.end as usize {
+            let end = range.end as usize;
+            let boundary = (i / 65536 + 1) * 65536;
+            let next = if end < boundary { end } else { boundary };
+            if !block_full(&self.blocks, i, next) { return false; }
+            i = next;
         }
         true
+    }
+}
+
+// Count each set bit once, even when a sparse array contains duplicate entries.
+#[inline]
+fn page_word_count(w: u64) -> u64
+    ensures value { result ≡ specs.count 64 (test_bit w) }
+    ensures bound { result ≤ 64 }
+{
+    w.count_ones() as u64
+}
+
+fn dense_count(bits: &Dense) -> u64
+    ensures { result ≡ specs.count 65536 bits.now }
+{
+    let mut i = 0usize;
+    let mut total = 0u64;
+    while i < 1024 {
+        total += page_word_count(bits.words[i]);
+        i += 1;
+    }
+    total
+}
+
+fn run_count(lo: u16, hi: u16) -> u64
+    ensures { result ≡ specs.count 65536 (specs.interval lo hi) }
+{
+    if lo > hi { return 0; }
+    hi as u64 + 1 - lo as u64
+}
+
+fn page_count(page: &Page) -> u64
+    ensures { result ≡ specs.count 65536 page.now }
+{
+    match &page.data {
+        Repr::Run(lo, hi) => run_count(*lo, *hi),
+        Repr::Bitmap(bits) => dense_count(bits),
+        Repr::Array(xs) => {
+            if xs.is_empty() { return 0; }
+            dense_count(&expand(xs))
+        }
+    }
+}
+
+fn dense_full(bits: &Dense, lo: usize, hi: usize) -> bool
+    requires { hi ≤ 65536 }
+    ensures all { result ≡ true → (i : ℕ) → lo ≤ i → i < hi → bits.now i ≡ true }
+    ensures complete { ((i : ℕ) → lo ≤ i → i < hi → bits.now i ≡ true) → result ≡ true }
+{
+    if lo == 0 && hi == 65536 { return dense_count(bits) == 65536; }
+    let mut i = lo;
+    while i < hi {
+        if i % 64 == 0 && i + 64 <= hi {
+            if page_word_count(bits.packed_word(i / 64)) != 64 { return false; }
+            i += 64;
+        } else {
+            if !bits.contains(i as u16) { return false; }
+            i += 1;
+        }
+    }
+    true
+}
+
+fn page_full(page: &Page, lo: usize, hi: usize) -> bool
+    requires { hi ≤ 65536 }
+    ensures all { result ≡ true → (i : ℕ) → lo ≤ i → i < hi → page.now i ≡ true }
+    ensures complete { ((i : ℕ) → lo ≤ i → i < hi → page.now i ≡ true) → result ≡ true }
+{
+    if hi <= lo { return true; }
+    match &page.data {
+        Repr::Run(a, b) => *a as usize <= lo && hi <= *b as usize + 1,
+        Repr::Bitmap(bits) => dense_full(bits, lo, hi),
+        Repr::Array(xs) => dense_full(&expand(xs), lo, hi),
+    }
+}
+
+// A nonempty interval confined to one page. A missing page leaves a gap
+// at the first key. A page ending at its boundary uses an exclusive 65536.
+fn block_full(blocks: &Directory, start: usize, end: usize) -> bool
+    requires { start < 4294967296 }
+    requires { start < end }
+    requires { end ≤ (start / 65536 + 1) * 65536 }
+    ensures all { result ≡ true → (i : ℕ) → start ≤ i → i < end → specs.contents blocks.now i ≡ true }
+    ensures complete { ((i : ℕ) → start ≤ i → i < end → specs.contents blocks.now i ≡ true) → result ≡ true }
+{
+    let rank = start / 65536;
+    let Some(page) = blocks.get(rank as u16) else { return false; };
+    page_full(page, start % 65536, end - rank * 65536)
+}
+
+// Forward and reverse searches use the same ranks. A rank of 65536 marks
+// the end of the page, so every low half including 65535 can be returned.
+#[inline]
+fn low_rank(rev: bool, i: usize) -> usize
+    requires { i < 65536 }
+    ensures { result ≡ specs.iter.low rev i }
+    ensures bound { result < 65536 }
+{
+    if rev { 65535 - i } else { i }
+}
+
+fn seek_array(xs: &[u16], rev: bool, start: usize) -> usize
+    requires { start < 65536 }
+    ensures { specs.iter.Search (specs.iter.page (specs.sparse xs.now) rev) start 65536 result }
+{
+    let mut best = 65536;
+    for &x in xs {
+        let candidate = low_rank(rev, x as usize);
+        if candidate >= start && candidate < best {
+            best = candidate;
+        }
+    }
+    best
+}
+
+fn seek_run(lo: u16, hi: u16, rev: bool, start: usize) -> usize
+    requires { start < 65536 }
+    ensures { specs.iter.Search (specs.iter.page (specs.interval lo hi) rev) start 65536 result }
+{
+    let first = if rev { 65535 - hi as usize } else { lo as usize };
+    let last = if rev { 65535 - lo as usize } else { hi as usize };
+    let n = if start > first { start } else { first };
+    if n <= last { n } else { 65536 }
+}
+
+impl Dense {
+    fn seek_word(&self, i: usize) -> u64
+        requires { i < 65536 }
+        ensures { (j : ℕ) → j / 64 ≡ i / 64 → self.now j ≡ test_bit result (j % 64) }
+    {
+        self.words[i / 64]
+    }
+
+    fn seek_dense(&self, rev: bool, start: usize) -> usize
+        requires { start < 65536 }
+        ensures { specs.iter.Search (specs.iter.page self.now rev) start 65536 result }
+    {
+        let mut i = start;
+        while i < 65536 {
+            let low = low_rank(rev, i);
+            let word = self.seek_word(low);
+            if word == 0 {
+                i = (i / 64 + 1) * 64;
+            } else {
+                if read_word(word, low % 64) { return i; }
+                i += 1;
+            }
+        }
+        65536
+    }
+}
+
+impl Page {
+    fn seek_page(&self, rev: bool, start: usize) -> usize
+        requires { start < 65536 }
+        ensures { specs.iter.Search (specs.iter.page self.now rev) start 65536 result }
+    {
+        match &self.data {
+            Repr::Run(lo, hi) => seek_run(*lo, *hi, rev, start),
+            Repr::Array(xs) => seek_array(xs, rev, start),
+            Repr::Bitmap(bits) => bits.seek_dense(rev, start),
+        }
+    }
+}
+
+impl Directory {
+    fn seek_low(&self, rev: bool, high: usize, start: usize) -> usize
+        requires { high < 65536 }
+        requires { start < 65536 }
+        ensures {
+            specs.iter.Search (specs.iter.page (specs.value (self.now (specs.iter.low rev high))) rev)
+                start 65536 result
+        }
+    {
+        let key = low_rank(rev, high) as u16;
+        match self.get(key) {
+            None => 65536,
+            Some(page) => page.seek_page(rev, start),
+        }
+    }
+
+    // Search only the page containing start. The next page boundary is
+    // returned when it is absent or none of its remaining bits is set.
+    fn seek_block(&self, rev: bool, start: usize) -> usize
+        requires { start < 4294967296 }
+        ensures {
+            specs.iter.Search (specs.iter.whole (specs.contents self.now) rev)
+                start ((start / 65536 + 1) * 65536) result
+        }
+    {
+        let rank = start / 65536;
+        let found = self.seek_low(rev, rank, start % 65536);
+        rank * 65536 + found
+    }
+
+    fn seek_rank(&self, rev: bool, start: usize) -> usize
+        requires { start ≤ 4294967296 }
+        ensures {
+            specs.iter.Search (specs.iter.whole (specs.contents self.now) rev)
+                start 4294967296 result
+        }
+    {
+        let mut i = start;
+        while i < 4294967296 {
+            let end = (i / 65536 + 1) * 65536;
+            let rank = self.seek_block(rev, i);
+            if rank < end { return rank; }
+            i = end;
+        }
+        4294967296
+    }
+}
+
+/// Borrowed cursor in strictly increasing order. Its position is widened
+/// to represent exhaustion after yielding the largest unsigned 32-bit key.
+#[derive(Drop)]
+pub struct Iter<'a> {
+    bitmap: &'a RoaringBitmap,
+    position: usize,
+    ghost bounded: { position ≤ 4294967296 },
+}
+
+impl<'a> Model for Iter<'a> {
+    ghost Value = { specs.Set × ℕ };
+    ghost Iter = { λ bitmap position. (bitmap.now, position) };
+}
+
+impl<'a> Iter<'a> {
+    /// Return the least remaining member and advance past it.
+    pub fn next(&mut self) -> Option<u32>
+        ensures source { self.new.0 ≡ self.old.0 }
+        ensures item { specs.iter.First self.old.0 self.old.1 result }
+        ensures cursor { self.new.1 ≡ specs.iter.after result }
+    {
+        let rank = self.bitmap.blocks.seek_rank(false, self.position);
+        if rank == 4294967296 {
+            self.position = 4294967296;
+            return None;
+        }
+        self.position = rank + 1;
+        Some(rank as u32)
+    }
+}
+
+impl RoaringBitmap {
+    /// Start before the first key, without expanding the compressed pages.
+    pub fn iter(&self) -> Iter<'_>
+        ensures { result ≡ (self.now, 0) }
+    {
+        Iter { bitmap: self, position: 0 }
+    }
+
+    pub fn min(&self) -> Option<u32>
+        ensures { specs.iter.First self.now 0 result }
+    {
+        let mut cursor = self.iter();
+        cursor.next()
+    }
+
+    pub fn max(&self) -> Option<u32>
+        ensures { specs.iter.Last self.now result }
+    {
+        let rank = self.blocks.seek_rank(true, 0);
+        if rank == 4294967296 { return None; }
+        Some((4294967295 - rank) as u32)
+    }
+}
+
+impl RoaringBitmap {
+    fn replace_page(&mut self, k: u16, p: Page)
+        ensures { self.new ≡ specs.patch self.old k p }
+    {
+        let previous = match self.blocks.get(k) {
+            None => 0u64,
+            Some(old) => page_count(old),
+        };
+        let next = page_count(&p);
+        self.blocks.insert(k, p);
+        self.len = self.len - previous + next;
+    }
+}
+
+// Page algebra. Runs produce a mask for each requested word. Only sparse
+// arrays need expansion before the word loop.
+#[inline]
+fn combine_word(a: u64, b: u64, op: u8) -> u64
+    ensures { (k : ℕ) → k < 64 → test_bit result k ≡ specs.combine op (test_bit a k) (test_bit b k) }
+{
+    if op == 0 { return a | b; }
+    if op == 1 { return a & b; }
+    if op == 2 { return a & !b; }
+    a ^ b
+}
+
+#[inline]
+fn run_left(lo: u16) -> u64
+    ensures { (k : ℕ) → k < 64 → test_bit result k ≡ leb (lo % 64) k }
+{
+    u64::MAX << (lo % 64)
+}
+
+#[inline]
+fn run_right(hi: u16) -> u64
+    ensures { (k : ℕ) → k < 64 → test_bit result k ≡ leb k (hi % 64) }
+{
+    u64::MAX >> (63 - hi % 64)
+}
+
+#[inline]
+fn run_word(lo: u16, hi: u16, j: usize) -> u64
+    ensures { (i : ℕ) → i / 64 ≡ j → test_bit result (i % 64) ≡ specs.interval lo hi i }
+{
+    if j < lo as usize / 64 || j > hi as usize / 64 { return 0; }
+    let left = if j == lo as usize / 64 { run_left(lo) } else { run_left(0) };
+    let right = if j == hi as usize / 64 { run_right(hi) } else { run_right(63) };
+    left & right
+}
+
+impl Dense {
+    fn replica(&self) -> Dense
+        ensures { result ≡ self.now }
+    {
+        Dense { words: self.words.as_slice().to_vec() }
+    }
+
+    #[inline]
+    fn packed_word(&self, j: usize) -> u64
+        requires { j < 1024 }
+        ensures { (i : ℕ) → i / 64 ≡ j → test_bit result (i % 64) ≡ self.now i }
+    {
+        self.words[j]
+    }
+}
+
+#[derive(Drop)]
+enum Packed<'a> {
+    Borrowed(&'a Dense),
+    Words(Dense),
+    Span(u16, u16),
+}
+
+impl<'a> Model for Packed<'a> {
+    ghost Borrowed = { λ bits. bits.now };
+    ghost Value = { specs.Set };
+    ghost Words = { λ bits. bits };
+    ghost Span = { specs.interval };
+}
+
+fn prepare_page(page: &Page) -> Packed<'_>
+    ensures { result ≡ page.now }
+{
+    match &page.data {
+        Repr::Array(xs) => Packed::Words(expand(xs)),
+        Repr::Bitmap(bits) => Packed::Borrowed(bits),
+        Repr::Run(lo, hi) => Packed::Span(*lo, *hi),
+    }
+}
+
+#[inline]
+fn packed_word(page: &Packed<'_>, j: usize) -> u64
+    requires { j < 1024 }
+    ensures { (i : ℕ) → i / 64 ≡ j → test_bit result (i % 64) ≡ page.now i }
+{
+    match page {
+        Packed::Borrowed(bits) => bits.packed_word(j),
+        Packed::Words(bits) => bits.packed_word(j),
+        Packed::Span(lo, hi) => run_word(*lo, *hi, j),
+    }
+}
+
+fn replicate_page(page: &Page) -> Page
+    ensures { result ≡ page.now }
+{
+    let data = match &page.data {
+        Repr::Array(xs) => Repr::Array(xs.as_slice().to_vec()),
+        Repr::Bitmap(bits) => Repr::Bitmap(bits.replica()),
+        Repr::Run(lo, hi) => Repr::Run(*lo, *hi),
+    };
+    Page { data }
+}
+
+fn full_run(page: &Page) -> bool
+    ensures { result ≡ true → (i : ℕ) → i < 65536 → page.now i ≡ true }
+{
+    match &page.data {
+        Repr::Run(lo, hi) => *lo == 0 && *hi == 65535,
+        _ => false,
+    }
+}
+
+fn empty_for_join() -> Page
+    ensures { result ≡ specs.empty }
+{
+    Page { data: Repr::Array(Vec::new()) }
+}
+
+// Keep an empty vector as a compact zero prefix until a word has a set bit.
+fn store_join(out: &mut Vec<u64>, j: usize, word: u64)
+    requires small { j < 1024 }
+    requires prefix { length out.old ≡ 0 ⊎ length out.old ≡ j }
+    ensures sized { length out.new ≡ 0 ⊎ length out.new ≡ j + 1 }
+    ensures before { (i : ℕ) → i / 64 < j → specs.bit out.new i ≡ specs.bit out.old i }
+    ensures here { (i : ℕ) → i / 64 ≡ j → specs.bit out.new i ≡ test_bit word (i % 64) }
+{
+    if out.is_empty() {
+        if word == 0 { return; }
+        *out = vec![0; j];
+    }
+    out.push(word);
+}
+
+fn combine_packed(a: &Packed<'_>, b: &Packed<'_>, op: u8) -> Page
+    ensures { (i : ℕ) → i < 65536 → result i ≡ specs.combine op (a.now i) (b.now i) }
+{
+    let mut out = Vec::new();
+    let mut j = 0usize;
+    while j < 1024 {
+        let left = packed_word(a, j);
+        let right = packed_word(b, j);
+        let joined = combine_word(left, right, op);
+        store_join(&mut out, j, joined);
+        j += 1;
+    }
+    if out.is_empty() { return empty_for_join(); }
+    Page { data: Repr::Bitmap(Dense { words: out }) }
+}
+
+// Keep contiguous results compressed. One interval can represent every
+// intersection and any connected union of two nonempty runs.
+fn direct_runs(lo: u16, hi: u16, start: u16, end: u16, op: u8) -> Option<Page>
+    ensures {
+        (p : specs.Set) → result ≡ Some p → (i : ℕ) → i < 65536 →
+        p i ≡ specs.combine op (specs.interval lo hi i) (specs.interval start end i)
+    }
+{
+    if lo > hi || start > end { return None; }
+    if op == 1 {
+        if hi < start || end < lo { return Some(empty_for_join()); }
+        let left = if lo > start { lo } else { start };
+        let right = if hi < end { hi } else { end };
+        return Some(Page { data: Repr::Run(left, right) });
+    }
+    if op == 0 {
+        if hi as usize + 1 < start as usize || end as usize + 1 < lo as usize { return None; }
+        let left = if lo < start { lo } else { start };
+        let right = if hi > end { hi } else { end };
+        return Some(Page { data: Repr::Run(left, right) });
+    }
+    if op == 2 {
+        if hi < start || end < lo { return Some(Page { data: Repr::Run(lo, hi) }); }
+        if start <= lo {
+            if hi <= end { return Some(empty_for_join()); }
+            return Some(Page { data: Repr::Run(end + 1, hi) });
+        }
+        if hi <= end { return Some(Page { data: Repr::Run(lo, start - 1) }); }
+    } else if lo == start && hi == end {
+        return Some(empty_for_join());
+    }
+    None
+}
+
+fn direct_join(a: &Page, b: &Page, op: u8) -> Option<Page>
+    ensures {
+        (p : specs.Set) → result ≡ Some p → (i : ℕ) → i < 65536 →
+        p i ≡ specs.combine op (a.now i) (b.now i)
+    }
+{
+    if let Repr::Run(lo, hi) = &a.data {
+        if let Repr::Run(start, end) = &b.data {
+            return direct_runs(*lo, *hi, *start, *end, op);
+        }
+    }
+    None
+}
+
+// Recognize trivial empty representations without expanding an array.
+fn visibly_empty(page: &Page) -> bool
+    ensures { result ≡ true → (i : ℕ) → page.now i ≡ false }
+{
+    match &page.data {
+        Repr::Array(xs) => xs.is_empty(),
+        Repr::Run(lo, hi) => *lo > *hi,
+        Repr::Bitmap(_) => false,
+    }
+}
+
+fn combine_present(a: &Page, b: &Page, op: u8) -> Page
+    ensures { (i : ℕ) → i < 65536 → result i ≡ specs.combine op (a.now i) (b.now i) }
+{
+    if visibly_empty(a) {
+        if op == 2 || op == 1 { return empty_for_join(); }
+        return replicate_page(b);
+    }
+    if visibly_empty(b) {
+        if op == 1 { return empty_for_join(); }
+        return replicate_page(a);
+    }
+    if let Some(page) = direct_join(a, b, op) { return page; }
+    if full_run(b) {
+        if op == 0 { return replicate_page(b); }
+        if op == 1 { return replicate_page(a); }
+        if op == 2 { return empty_for_join(); }
+        if full_run(a) { return empty_for_join(); }
+    } else if full_run(a) {
+        if op == 0 { return replicate_page(a); }
+        if op == 1 { return replicate_page(b); }
+    }
+    combine_packed(&prepare_page(a), &prepare_page(b), op)
+}
+
+fn combine_pages(a: Option<&Page>, b: Option<&Page>, op: u8) -> Page
+    ensures {
+        (i : ℕ) → i < 65536 → result i ≡ specs.combine op
+            (specs.value (elim a [ None ↦ None | Some p ↦ Some p.now ]) i)
+            (specs.value (elim b [ None ↦ None | Some p ↦ Some p.now ]) i)
+    }
+{
+    match a {
+        None => match b {
+            None => empty_for_join(),
+            Some(y) => {
+                if op == 1 || op == 2 { return empty_for_join(); }
+                replicate_page(y)
+            }
+        },
+        Some(x) => match b {
+            None => {
+                if op == 1 { return empty_for_join(); }
+                replicate_page(x)
+            }
+            Some(y) => combine_present(x, y, op),
+        }
+    }
+}
+
+// Split a nonempty half-open interval at the next directory boundary.
+// The boundary after the last page needs 33 bits.
+fn chunk_end(lo: u32, hi: u32) -> u32
+    requires { lo < hi }
+    ensures { (lo < result) × (result ≤ hi) × ((result - 1) / 65536 ≡ lo / 65536) }
+{
+    let edge = (lo as usize / 65536 + 1) * 65536;
+    if edge < hi as usize { edge as u32 } else { hi }
+}
+
+fn fill_part(ids: &mut RoaringBitmap, lo: u32, hi: u32, bit: bool)
+    requires { lo < hi }
+    requires { (hi - 1) / 65536 ≡ lo / 65536 }
+    ensures { ids.new ≡ specs.fill ids.old lo hi bit }
+{
+    let key = (lo / 65536) as u16;
+    let start = (lo % 65536) as u16;
+    let end = ((hi - 1) % 65536) as u16;
+    let run = Page { data: Repr::Run(start, end) };
+    let before = ids.blocks.get(key);
+    if !bit && before.is_none() { return; }
+    let updated = combine_pages(before, Some(&run), if bit { 0 } else { 2 });
+    ids.replace_page(key, updated);
+}
+
+// Each iteration resolves a whole 16-bit page. Skip absent inputs and
+// visibly empty results, since an absent output page already means empty.
+fn set_combine(a: &RoaringBitmap, b: &RoaringBitmap, op: u8) -> RoaringBitmap
+    ensures { (i : ℕ) → i < 4294967296 → result i ≡ specs.combine op (a.now i) (b.now i) }
+{
+    let mut out = RoaringBitmap::new();
+    let mut j = 0usize;
+    while j < 65536 {
+        let left = a.blocks.get(j as u16);
+        let right = b.blocks.get(j as u16);
+        if left.is_some() || right.is_some() {
+            let page = combine_pages(left, right, op);
+            if !visibly_empty(&page) {
+                out.replace_page(j as u16, page);
+            }
+        }
+        j += 1;
+    }
+    out
+}
+
+impl RoaringBitmap {
+    /// Members in either set.
+    pub fn union(&self, other: &RoaringBitmap) -> RoaringBitmap
+        ensures { (i : ℕ) → i < 4294967296 → result i ≡ (self.now i || other.now i) }
+    {
+        set_combine(self, other, 0)
+    }
+
+    /// Members common to both sets.
+    pub fn intersection(&self, other: &RoaringBitmap) -> RoaringBitmap
+        ensures { (i : ℕ) → i < 4294967296 → result i ≡ (self.now i && other.now i) }
+    {
+        set_combine(self, other, 1)
+    }
+
+    /// Members of this set that are absent from the other.
+    pub fn difference(&self, other: &RoaringBitmap) -> RoaringBitmap
+        ensures { (i : ℕ) → i < 4294967296 → result i ≡ (self.now i && not (other.now i)) }
+    {
+        set_combine(self, other, 2)
+    }
+
+    /// Members of exactly one set.
+    pub fn symmetric_difference(&self, other: &RoaringBitmap) -> RoaringBitmap
+        ensures { (i : ℕ) → i < 4294967296 → result i ≡ not (specs.same (self.now i) (other.now i)) }
+    {
+        set_combine(self, other, 3)
     }
 }

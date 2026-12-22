@@ -1,0 +1,62 @@
+-- Copyright 2026 The roaring-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, cond, eqb, leb, length, refl, true, false,
+    ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+from Rattle.roaring.specs use Set, count, unit, interval, bit
+from Rattle.roaring.specs.Lemmas use bound
+from Rattle.core.specs.Numbers.Bits use count_ones
+from native.Bits use test_bit, test_bit_def
+from native.List use get_or, elements
+from std.Path use ap, sym, ◌∙◌
+
+pub none : (f : Set) → count 0 f ≡ 0
+unfolding count
+none _ = refl
+
+-- The inclusive run may start beyond its end.
+pub run : (n lo hi : ℕ) →
+    count n (interval lo hi) ≡ cond (leb n hi) (n - lo) (hi + 1 - lo)
+unfolding count
+run zero lo hi = grind_qf
+run (suc n) lo hi = grind_qf (run n lo hi)
+
+pub word : (n w : ℕ) → count n (test_bit w) ≡ count_ones n w
+unfolding count
+word zero w = refl
+word (suc n) w =
+    ap (λ s. s + unit (test_bit w n)) (word n w)
+    ∙ ap (λ b. count_ones n w + unit b) (test_bit_def w n)
+    ∙ grind_qf
+
+-- Add the next n members of a set by counting a separate local set.
+pub segment : (f g : Set) (base n : ℕ) → ((k : ℕ) → k < n → f (base + k) ≡ g k) →
+    count (base + n) f ≡ count base f + count n g
+unfolding count
+segment f g base zero same = grind_qf
+segment f g base (suc n) same =
+    ap (λ i. count i f) (let e : base + suc n ≡ suc (base + n) = omega in e)
+    ∙ ap (λ t. t + unit (f (base + n))) (segment f g base n λ i small. same i omega)
+    ∙ grind_qf (same n omega)
+
+pub step : (xs : List ℕ) (i w : ℕ) → get_or xs i 0 ≡ w →
+    count (64 * (i + 1)) (bit xs) ≡ count (64 * i) (bit xs) + count 64 (test_bit w)
+step xs i w present =
+    ap (λ n. count n (bit xs)) (let eq : 64 * (i + 1) ≡ 64 * i + 64 = omega in eq)
+    ∙ segment (bit xs) (test_bit w) (64 * i) 64 λ j small. grind_qf
+
+pub all_set : (n : ℕ) (f : Set) → count n f ≡ n → (i : ℕ) → i < n → f i ≡ true
+unfolding count
+all_set zero f exact i small = grind_qf
+all_set (suc n) f exact i small =
+    let prior : count n f ≡ n = grind_qf (bound n f) in
+    grind (all_set n f prior i)
+
+pub enough : (n : ℕ) (f : Set) → ((i : ℕ) → i < n → f i ≡ true) → count n f ≡ n
+unfolding count
+enough zero f all = refl
+enough (suc n) f all =
+    let prior = enough n f λ i small. all i omega in
+    grind_qf (all n omega)

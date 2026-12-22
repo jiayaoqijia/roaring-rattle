@@ -1,0 +1,33 @@
+-- Copyright 2026 The roaring-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod Combining {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.roaring.crate.needs {𝓁} as needs
+from RattleGenerated.Prelude use leb, ltb, ℕ, ◌≡◌, ◌*◌, ◌%◌, ◌^◌, ◌-◌, ◌+◌, ◌&&◌, ◌<◌, ◌/◌
+from native.Bits use bit_not_of_lt, digit_laws, test_bit, test_bit-mod-two-pow, test_bit-mul-two-pow,
+    test_bit-div-two-pow, test_bit-two-pow-sub-one
+from std.Path use ap, ◌∙◌
+
+pub combine_word-returns-then-op-eq2 : needs.combine_word-returns-then-op-eq2-goal
+combine_word-returns-then-op-eq2 k i lt =
+    rw (← bit_not_of_lt 64 k.args.b k.ranges.b) (grind digit_laws)
+
+-- A word of 64 ones has exactly the bits at indices below 64.
+ones : (i : ℕ) → test_bit 18446744073709551615 i ≡ ltb i 64
+ones i = test_bit-two-pow-sub-one 64 i
+
+pub run_left-returns : needs.run_left-returns-goal
+run_left-returns k i lt =
+    let shift = k.args.lo % 64 in
+    test_bit-mod-two-pow 64 (18446744073709551615 * 2 ^ shift) i
+    ∙ ap (λ b. ltb i 64 && b) (test_bit-mul-two-pow shift 18446744073709551615 i)
+    ∙ ap (λ b. ltb i 64 && (leb shift i && b)) (ones (i - shift))
+    ∙ grind only (lt)
+
+pub run_right-returns : needs.run_right-returns-goal
+run_right-returns k i lt =
+    let shift = 63 - k.args.hi % 64 in
+    test_bit-div-two-pow shift 18446744073709551615 i
+    ∙ ones (shift + i)
+    ∙ grind only (lt)

@@ -1,8 +1,9 @@
 <p align="center"><img src="docs/logo.svg" width="112" alt="" /></p>
 <h1 align="center">roaring-rattle</h1>
 <p align="center">
-  <strong>Compressed integer sets with proved membership and cardinality</strong><br />
-  A Rattle port of the core set methods in <a href="https://docs.rs/roaring/0.12.0/roaring/">roaring 0.12.0</a>
+  <strong>Compressed integer sets with proved set algebra and ordered iteration</strong><br />
+  A Rattle port of the core set methods in <a href="https://docs.rs/roaring/0.12.0/roaring/">roaring 0.12.0</a><br />
+  32-bit keys only. No serialization, rank or select. Binary operations scan 65,536 page slots.
 </p>
 <p align="center">
   <a href="#formal-verification"><img src="https://img.shields.io/badge/proofs-machine--checked-brightgreen"
@@ -43,6 +44,14 @@ assert!(ids.insert_range(65534..65539) == 5);
 assert!(ids.remove(65536));
 assert!(!ids.contains_range(65534..65539));
 assert!(ids.len() == 4);
+
+let mut selection = RoaringBitmap::new();
+selection.insert_range(65535..65538);
+let common = ids.intersection(&selection);
+let mut it = common.iter();
+assert!(it.next() == Some(65535));
+assert!(it.next() == Some(65537));
+assert!(it.next().is_none());
 ```
 
 | Basis | Claim |
@@ -50,13 +59,17 @@ assert!(ids.len() == 4);
 | **Proved** | Every public operation terminates without panic under Rattle's assumptions. |
 | **Proved** | Point and range operations have the [set semantics](roaring/specs/Lib.antt) below. |
 | **Proved** | The cached length equals the count of members among all 2³² keys. |
-| **Tested** | Results and subsequent queries agree with Rust in 185,776 operations. |
+| **Proved** | Each binary operation gives the correct membership at every 32-bit key. |
+| **Proved** | Each cursor step yields the least remaining key or reports exhaustion. |
+| **Tested** | 185,776 operations and 1,494 ordered snapshots agree with the reference. |
 | **No claim** | Identical layout, optimal compression, bounded memory use or equivalence with the Rust source. |
 
 ## Features
 
 - All `u32` keys, including `u32::MAX`, with a `u64` count.
 - Insertion, removal and membership tests for single keys and half-open ranges.
+- Union, intersection, difference and symmetric difference on compressed pages.
+- Borrowed ascending cursor with `next()`, plus `min()` and `max()`.
 - An adaptive representation for each group of keys with a shared high half.
 - No runtime dependencies beyond the Rattle standard library.
 
@@ -79,6 +92,8 @@ bazel run //example
 mkdir -p tests/vectors
 (cd tests/oracle && cargo run --release -- ../vectors/in.bin)
 bazel run //tests/vector_test -- "$PWD/tests/vectors/in.bin"
+(cd tests/set_oracle && cargo run --release -- ../vectors/sets.bin)
+bazel run //tests/set_test -- "$PWD/tests/vectors/sets.bin"
 ```
 
 ## Formal verification
@@ -112,7 +127,12 @@ At key `x`, `assign f x b` gives `b`. At every other key it gives the original `
    A range test succeeds exactly when every key in that interval belongs to the set.
 3. **Cardinality.** The [count](roaring/specs/Lemmas.antt) is the sum of all membership bits in the universe.
    Changing a key subtracts its previous bit from the count and adds the new bit. This gives the invariant
-   that makes a constant-time length query possible.
+   that makes a constant-time length query possible. Replacing a page subtracts its old population
+   and adds the replacement's population. This holds across changes of representation.
+4. **Set algebra.** For every `u32` key, union uses logical OR, intersection uses AND, difference
+   keeps members only on the left and symmetric difference selects unequal membership bits.
+5. **Order.** The [search contract](roaring/specs/Iter.antt) excludes every skipped key. The cursor
+   advances one past each result, including `u32::MAX`. The extrema are absent exactly for empty sets.
 
 No public method needs a precondition. The library uses `#![total]`, including for range loops and conversions
 between page representations.
@@ -122,11 +142,6 @@ between page representations.
 The model is a human reading of the upstream API. Readers need to judge that translation. The proof relies
 on the Rattle front end, AnTT checker, standard library contracts, machine model and build environment.
 Running out of stack or heap can still stop a program. See [SOUNDNESS.md](SOUNDNESS.md).
-
-### What it took
-
-Excluding blank lines and comments, the library has 288 lines of code, 59 lines of contracts,
-44 lines of definitions and 156 lines of proof including caller lemmas and loop invariants.
 
 ## Design
 
@@ -156,6 +171,21 @@ The [word proof](roaring/proofs/Words.antt) shows that setting this bit preserve
 An array tests for equality with any element. Its [insertion proof](roaring/proofs/Arrays.antt) works at
 any insertion position. The implementation uses binary search to choose the position.
 
+Range updates split input at page boundaries. Each piece becomes an inclusive run, then a page union
+or difference. Contiguous results can stay in run form. Mixed dense operations use 64-bit masks.
+A complete page test uses run endpoints or counts the bits of a packed page. Partial bitmap checks count complete words between the unaligned edges. Sparse arrays can
+expand into temporary bitmaps. The directory can retain empty pages.
+
+```mermaid
+flowchart LR
+    X["Two sets"] --> P["Match high halves"]
+    P --> E["Skip missing pairs"]
+    P --> R["Combine runs directly"]
+    P --> W["Combine 64-bit words"]
+    R --> C["Replace page and adjust length"]
+    W --> C
+```
+
 ## API
 
 All methods belong to `roaring::RoaringBitmap`.
@@ -170,15 +200,19 @@ All methods belong to `roaring::RoaringBitmap`.
 | `insert(x)`, `remove(x)` | Whether membership changed |
 | `contains_range(lo..hi)` | Whether every key in the range is present |
 | `insert_range(lo..hi)`, `remove_range(lo..hi)` | Number of changes as `u64` |
+| `union(&other)`, `intersection(&other)` | A new set of keys in either input or in both |
+| `difference(&other)`, `symmetric_difference(&other)` | A new set of left-only keys or keys in exactly one input |
+| `min()`, `max()` | Smallest or largest key as `Option<u32>` |
+| `iter()` | A borrowed `Iter` whose `next()` returns `Option<u32>` in ascending order |
 
 Keys and endpoints are `u32`. If `lo >= hi`, range updates change nothing and `contains_range` returns true.
 Use a separate point operation for the maximum key, since its exclusive upper bound cannot fit in a `u32`.
 
 ## What is missing
 
-The range methods accept `Range<u32>` only. They operate one value at a time. There are no iterators,
-rank or select queries, binary set operators, serialization methods, SIMD-specific APIs or 64-bit treemap.
-Each run page holds one interval. Bitmaps stay dense after deletions, and empty pages may persist until
+Ranges accept `Range<u32>` only. The cursor has an inherent `next` method. There is no `Iterator` trait
+implementation, rank, select, operator overloading, serialization, SIMD API or 64-bit treemap.
+Each run page holds one interval. Bitmaps may stay dense after deletions, and empty pages may persist until
 `clear`. The Rust
 [implementation](https://github.com/RoaringBitmap/roaring-rs/tree/f845305c4b6df310ad4aab9e355749c6badd56e4/roaring)
 makes different storage choices.
@@ -207,17 +241,27 @@ and the empty and full flags. Cases include duplicate updates, the extreme keys,
 a run crossing a page boundary, and 50,000 mixed operations. Two complete page scans check every low half
 after splitting a run and after crossing the array threshold.
 
+The [second oracle](tests/set_oracle/src/main.rs) checks Rust Roaring against `BTreeSet`. It generates
+249 pairs of update histories and six ordered snapshots per pair, covering both operands and all four
+results. The [replay](tests/set_test/src/main.rs) checks all 10,739,942 emitted keys, lengths, extrema,
+change counts and repeated exhaustion. A separate test fills the 2³²-key domain, then deletes the
+interior and checks that only the two endpoints remain.
+
 ### Planted bugs
 
-The checker rejected 16 deliberate errors during development. Each public method had one, including returning
+The original point and range implementation rejected 16 deliberate errors, including returning
 length modulo 256, checking the wrong key, swapping insertion with removal, and using the adjacent key in
 a range loop. Three more kept the first key of a run after removing it, retained the wrong array elements
 or made it impossible to clear a set bit. After optimizing the search and update paths, we also inverted the
 array comparison and read the wrong bit before an update. Restoring the original code restored passing builds.
 
+During the expansion we changed word masks, run endpoints, set operations, page counts, search direction
+and page-boundary behavior. The builds left contract goals open or failed on specific values. A missing
+method in an attempted population-count mutation was excluded.
+
 ## Benchmarks
 
-Millions of operations per second, best of seven runs on a shared x86-64 Linux machine. Both Rust builds
+Point-operation measurements from revision `a0a2c6e`. Millions of operations per second, best of seven runs on a shared x86-64 Linux machine. Both Rust builds
 use Rust 1.97.1, release mode, LTO and one code generation unit. Rattle uses `o3` and assumes AVX2.
 The [same source](bench/src/times.rs) serves both compilers.
 
@@ -250,10 +294,11 @@ bazel run //bench
 **Why 64 bits for the length?** A full bitmap has 4,294,967,296 keys. Its length exceeds the largest `u32`.
 
 **What does a failed range test mean?** At least one key in the half-open interval is absent.
-The method stops at the first missing key and returns false.
+The method stops at the first page that fails the containment check.
 
 **Does a compressed representation make a huge range inexpensive?** A full page can fit in a single run,
-but range methods still visit individual keys. Limit range lengths when processing untrusted input.
+but disjoint runs on many pages can produce a large bitmap. Set algebra checks all 65,536 directory slots.
+Iteration rescans a sparse page to find its next key, which can take quadratic time in that page’s population.
 
 ## Security
 

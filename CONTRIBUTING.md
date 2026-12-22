@@ -29,7 +29,7 @@ ran. If you can't run the build, say so, and a maintainer will.
 
 - Keep the names and the behaviour of the Rust crate, so that a program can move from one to the other.
 - No `unsafe` and no dependencies.
-- Contracts describe membership and cardinality.
+- Contracts describe membership, cardinality and ordered traversal. Run both comparison suites.
 
 ## Commits and pull requests
 

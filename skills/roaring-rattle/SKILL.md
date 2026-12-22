@@ -1,6 +1,6 @@
 ---
 name: roaring-rattle
-description: Use RoaringBitmap in Rattle, port u32 set operations and prove changes to membership and cardinality.
+description: Combine compressed u32 sets, update ranges and prove cardinality and ordered traversal with RoaringBitmap.
 license: GPL-3.0-only
 ---
 
@@ -33,8 +33,12 @@ Use `is_empty()`, `is_full()` or `clear()` directly.
 
 The range methods take half-open `Range<u32>`. Empty and reversed ranges are always contained and change
 nothing. The endpoint 2³² cannot be written as a `u32`. Use a separate point operation for `u32::MAX`.
-Both range updates return the number of changes. Each method visits individual values, so bound the
-length of any range taken from a less trusted source.
+Both range updates return the number of changes. Updates combine one interval per affected page.
+Use `a.union(&b)`, `a.intersection(&b)`, `a.difference(&b)` and `a.symmetric_difference(&b)` to
+construct new sets. Each checks 65,536 directory slots. Plan memory for dense output.
+Use `let mut it = a.iter();` and call `it.next()` for ascending keys. This is a borrowed cursor with
+an inherent method. Use `a.min()` and `a.max()` for extrema. All three queries return `Option<u32>`.
+[Cursor contracts](../../roaring/specs/Iter.antt) exclude skipped members. Sparse pages are rescanned.
 
 ## Reason from the contract
 
@@ -46,4 +50,4 @@ as in [the caller proof](../../example/proofs/Lib.antt). The [lemmas](../../roar
 relate assignment to cardinality without unfolding the full count.
 
 Use the [quickstart](../../README.md#quickstart) to compare with Rust. See the
-[scope](../../README.md#what-is-missing) before porting iterators, set algebra or serialization.
+[scope](../../README.md#what-is-missing) before porting trait-based iterators, rank, select or serialization.

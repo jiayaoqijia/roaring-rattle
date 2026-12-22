@@ -2,11 +2,13 @@
 -- SPDX-License-Identifier: GPL-3.0-only
 
 pub mod Lemmas
+pub mod Iter
+pub use Rattle.roaring.specs.Iter as iter
 
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, eqb, false, leb, ltb, not, ℕ,
-    ◌%◌, ◌&&◌, ◌+◌, ◌/◌, ◌||◌, ◌∷◌
+    ◌*◌, ◌%◌, ◌&&◌, ◌+◌, ◌/◌, ◌||◌, ◌∷◌
 from native.List use get_or
 from native.Bits use test_bit
 from Rattle.std.specs.Collections.Hashed use lookup
@@ -64,3 +66,15 @@ contents pages x = value (pages (x / 65536)) (x % 65536)
 
 abbrev pub same : Bool → Bool → Bool
 same a b = cond a b (not b)
+
+-- Page k contributes exactly 65,536 terms to the global prefix sum.
+abbrev pub slice : Set → ℕ → Set
+slice f k i = f (k * 65536 + i)
+
+abbrev pub patch : Set → ℕ → Set → Set
+patch f k p i = cond (eqb (i / 65536) k) (p (i % 65536)) (f i)
+
+-- Per-member set algebra, in order: union, intersection, difference, XOR.
+abbrev pub combine : ℕ → Bool → Bool → Bool
+combine op x y = cond (eqb op 0) (x || y)
+    (cond (eqb op 1) (x && y) (cond (eqb op 2) (x && not y) (not (same x y))))

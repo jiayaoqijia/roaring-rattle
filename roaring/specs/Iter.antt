@@ -1,0 +1,41 @@
+-- Copyright 2026 The roaring-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use
+    Bool, None, Option, Some, cond, false, true, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+
+abbrev pub Set : Type 0
+Set = ℕ → Bool
+
+-- Counting from the high end lets the same search implement max.
+abbrev pub low : Bool → ℕ → ℕ
+low rev i = cond rev (65535 - i) i
+
+abbrev pub key : Bool → ℕ → ℕ
+key rev i = cond rev (4294967295 - i) i
+
+abbrev pub page : Set → Bool → Set
+page f rev i = f (low rev i)
+
+abbrev pub whole : Set → Bool → Set
+whole f rev i = f (key rev i)
+
+abbrev pub Gap : Set → ℕ → ℕ → Type 0
+Gap f start end = (i : ℕ) → start ≤ i → i < end → f i ≡ false
+
+-- The upper endpoint is a sentinel. Every earlier candidate must be absent.
+abbrev pub Search : Set → ℕ → ℕ → ℕ → Type 0
+Search f start end x =
+    (start ≤ x) × (x ≤ end) × (x < end → f x ≡ true) × Gap f start x
+
+abbrev pub First : Set → ℕ → Option ℕ → Type 0
+First f start None = Gap f start 4294967296
+First f start (Some x) = (start ≤ x) × (x < 4294967296) × (f x ≡ true) × Gap f start x
+
+abbrev pub Last : Set → Option ℕ → Type 0
+Last f None = Gap f 0 4294967296
+Last f (Some x) = (x < 4294967296) × (f x ≡ true) × Gap f (x + 1) 4294967296
+
+abbrev pub after : Option ℕ → ℕ
+after None = 4294967296
+after (Some x) = x + 1

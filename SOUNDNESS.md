@@ -15,6 +15,12 @@ is 0 through 2³² − 1. The equations for updates fix the entire function, eve
 - `contains_range` returns true if and only if all keys in the interval are present. This includes empty intervals.
 - `len` is the number of keys present in the universe. `is_empty` and `is_full` compare that count with 0 and 2³².
 
+- Each binary result fixes membership at every key below 2³² by the Boolean truth table of its operation.
+  The outer loop proves that all earlier pages are correct and later pages remain empty.
+- [Cursor search](roaring/specs/Iter.antt) starts at zero. Each step either certifies absence through the
+  end or returns the least remaining member and advances to its successor. Its position can reach 2³².
+  Reverse ranks give the greatest member for `max`. No sorted-array assumption enters these proofs.
+
 ## How representation enters the proof
 
 For any key, `contents` uses its high 16 bits to select a page, then the low 16 bits to test membership.
@@ -28,16 +34,19 @@ An absent page represents the empty set. For a present page, `local` inspects th
 All three satisfy the same equation for an update. The directory proof uses the standard hash map's lookup
 contracts to account for other pages. The cached cardinality equals a mathematical sum of membership bits.
 The [change lemma](roaring/specs/Lemmas.antt) proves the effect of assignment by induction on the sum's length.
+The replacement lemma counts each page's overlap with an arbitrary prefix and specializes to the
+entire domain. [Page count](roaring/proofs/PageCount.antt) connects run arithmetic and word populations
+to the same sum. [Word masks](roaring/proofs/Combining.antt) establish the meaning of packed combinations.
 The [example proof](example/proofs/Lib.antt) uses the public equations to undo an insertion of a fresh key.
 
 ## Limits
 
-The proof concerns membership and cardinality. It does not establish a canonical representation, the order
+The proof concerns membership, order and cardinality. It does not establish a canonical representation, the order
 of internal arrays, an optimal compression ratio, an exact memory footprint or acceptable latency.
 The model is a human reading of the API. Agreement with the Rust crate on all inputs remains unproved.
 The Rust comparison, the benchmark and the example's I/O and assertions are experiments.
 
-Large ranges can take billions of point operations. A set can keep allocated pages after their last members
+A full traversal can yield over four billion keys. A set can keep allocated pages after their last members
 are removed. Memory and stack exhaustion can stop execution. These failures lie outside the totality model.
 For less trusted inputs, bound the range lengths and number of distinct pages according to available resources.
 

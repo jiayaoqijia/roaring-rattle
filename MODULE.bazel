@@ -1,6 +1,6 @@
 """Compressed sets of u32 in Rattle, with proofs.
 
-Rattle has no package manager, so this module finds Rattle by path: clone
+For a standalone build, clone
 https://github.com/anthropics/rattle beside this repository, or change the path below.
 """
 
